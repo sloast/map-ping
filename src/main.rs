@@ -1,3 +1,7 @@
+use ping::Pinger;
+
+mod ping;
+
 fn main() {
-    println!("Hello, world!");
+    let pinger = Pinger::new();
 }
