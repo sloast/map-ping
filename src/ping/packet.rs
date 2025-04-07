@@ -87,6 +87,8 @@ impl From<ICMPEchoRequest> for ICMPHeader {
 
 impl RecvPacket for ICMPHeader {
     type Error = ();
+
+    #[inline]
     fn decode(buf: &[u8]) -> Result<Self, Self::Error> {
         if buf.len() == 8 {
             Ok(ICMPHeader {
@@ -101,16 +103,35 @@ impl RecvPacket for ICMPHeader {
 }
 
 impl TryFrom<ICMPHeader> for ICMPEchoReply {
-    type Error = ();
+    type Error = (u8, u8);
 
+    #[inline]
     fn try_from(value: ICMPHeader) -> Result<Self, Self::Error> {
         if value.type_ != ECHO_REPLY_TYPE_V4 || value.code != ECHO_REPLY_CODE_V4 {
-            return Err(());
+            return Err((value.type_, value.code));
         }
 
         Ok(ICMPEchoReply {
             ident: ((value.extra_fields[0] as u16) << 8) + value.extra_fields[1] as u16,
             seq: ((value.extra_fields[2] as u16) << 8) + value.extra_fields[3] as u16,
         })
+    }
+}
+
+#[derive(Debug)]
+pub enum DecodeEchoReplyError {
+    HeaderError(<ICMPHeader as RecvPacket>::Error),
+    WrongType(<ICMPEchoReply as TryFrom<ICMPHeader>>::Error),
+}
+
+impl RecvPacket for ICMPEchoReply {
+    type Error = DecodeEchoReplyError;
+
+    #[inline]
+    fn decode(buf: &[u8]) -> Result<Self, Self::Error> {
+        ICMPHeader::decode(buf)
+            .map_err(DecodeEchoReplyError::HeaderError)?
+            .try_into()
+            .map_err(DecodeEchoReplyError::WrongType)
     }
 }
