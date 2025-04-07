@@ -1,10 +1,15 @@
+use derive_enum_from_into::EnumFrom;
+use thiserror::Error;
+
+const ICMP_HEADER_LEN: usize = 8;
+
 const ECHO_REQUEST_TYPE_V4: u8 = 8;
 const ECHO_REQUEST_CODE_V4: u8 = 0;
 const ECHO_REPLY_TYPE_V4: u8 = 0;
 const ECHO_REPLY_CODE_V4: u8 = 0;
 
 pub trait SendPacket {
-    fn encode(&self) -> impl AsRef<[u8]>;
+    fn encode(self) -> impl AsRef<[u8]>;
 }
 
 pub trait RecvPacket
@@ -15,11 +20,6 @@ where
     fn decode(buf: &[u8]) -> Result<Self, Self::Error>;
 }
 
-// pub struct ICMPPacket<'a> {
-//     header: ICMPHeader,
-//     payload: &'a [u8],
-// }
-
 #[derive(Debug, Clone, Copy)]
 pub struct ICMPHeader {
     type_: u8,
@@ -27,14 +27,23 @@ pub struct ICMPHeader {
     extra_fields: [u8; 4],
 }
 
-impl SendPacket for ICMPHeader {
+impl SendPacket for &ICMPHeader {
     #[inline]
     #[allow(refining_impl_trait)]
-    fn encode(&self) -> [u8; 8] {
-        let mut buf = [0; 8];
-        buf[0] = self.type_;
-        buf[1] = self.code;
-        buf[4..8].copy_from_slice(&self.extra_fields);
+    fn encode(self) -> impl AsRef<[u8]> {
+        let mut buf = Vec::new();
+        self.encode_vec(&mut buf);
+        buf
+    }
+}
+
+impl ICMPHeader {
+    #[inline]
+    fn encode_vec(&self, buf: &mut Vec<u8>) {
+        buf.push(self.type_);
+        buf.push(self.code);
+        buf.extend([0, 0]);
+        buf.extend_from_slice(&self.extra_fields);
 
         let mut chksum = 0;
         for i in [0, 4, 6] {
@@ -45,33 +54,35 @@ impl SendPacket for ICMPHeader {
 
         buf[2] = (cmpl >> 8) as u8;
         buf[3] = cmpl as u8;
+    }
+}
 
+#[derive(Debug, Clone)]
+pub struct ICMPEchoRequest<'a> {
+    pub ident: u16,
+    pub seq: u16,
+    pub payload: &'a [u8],
+}
+
+#[derive(Debug, Clone)]
+pub struct ICMPEchoReply {
+    pub ident: u16,
+    pub seq: u16,
+    pub payload: Vec<u8>,
+}
+
+impl SendPacket for &ICMPEchoRequest<'_> {
+    fn encode(self) -> impl AsRef<[u8]> {
+        let mut buf = Vec::with_capacity(ICMP_HEADER_LEN + self.payload.len());
+        ICMPHeader::from(self).encode_vec(&mut buf);
+        buf.extend_from_slice(self.payload);
         buf
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct ICMPEchoRequest {
-    pub ident: u16,
-    pub seq: u16,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct ICMPEchoReply {
-    pub ident: u16,
-    pub seq: u16,
-}
-
-impl SendPacket for ICMPEchoRequest {
+impl From<&ICMPEchoRequest<'_>> for ICMPHeader {
     #[inline]
-    fn encode(&self) -> impl AsRef<[u8]> {
-        ICMPHeader::from(*self).encode()
-    }
-}
-
-impl From<ICMPEchoRequest> for ICMPHeader {
-    #[inline]
-    fn from(value: ICMPEchoRequest) -> Self {
+    fn from(value: &ICMPEchoRequest) -> Self {
         ICMPHeader {
             type_: ECHO_REQUEST_TYPE_V4,
             code: ECHO_REQUEST_CODE_V4,
@@ -86,7 +97,7 @@ impl From<ICMPEchoRequest> for ICMPHeader {
 }
 
 impl RecvPacket for ICMPHeader {
-    type Error = ();
+    type Error = usize;
 
     #[inline]
     fn decode(buf: &[u8]) -> Result<Self, Self::Error> {
@@ -97,7 +108,7 @@ impl RecvPacket for ICMPHeader {
                 extra_fields: buf[4..8].try_into().unwrap(),
             })
         } else {
-            Err(())
+            Err(buf.len())
         }
     }
 }
@@ -114,24 +125,27 @@ impl TryFrom<ICMPHeader> for ICMPEchoReply {
         Ok(ICMPEchoReply {
             ident: ((value.extra_fields[0] as u16) << 8) + value.extra_fields[1] as u16,
             seq: ((value.extra_fields[2] as u16) << 8) + value.extra_fields[3] as u16,
+            payload: Vec::new(),
         })
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Error, EnumFrom)]
 pub enum DecodeEchoReplyError {
+    #[error("Header Length: {0}")]
     HeaderError(<ICMPHeader as RecvPacket>::Error),
+    #[error("WrongType: {0:?}")]
     WrongType(<ICMPEchoReply as TryFrom<ICMPHeader>>::Error),
 }
 
 impl RecvPacket for ICMPEchoReply {
     type Error = DecodeEchoReplyError;
 
-    #[inline]
     fn decode(buf: &[u8]) -> Result<Self, Self::Error> {
-        ICMPHeader::decode(buf)
-            .map_err(DecodeEchoReplyError::HeaderError)?
-            .try_into()
-            .map_err(DecodeEchoReplyError::WrongType)
+        let mut pkt: ICMPEchoReply = ICMPHeader::decode(&buf[..ICMP_HEADER_LEN])?.try_into()?;
+        if buf.len() > ICMP_HEADER_LEN {
+            pkt.payload.extend_from_slice(&buf[ICMP_HEADER_LEN..])
+        }
+        Ok(pkt)
     }
 }

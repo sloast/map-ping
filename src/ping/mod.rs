@@ -1,14 +1,16 @@
 use std::{
     fmt, io,
     mem::MaybeUninit,
-    net::{IpAddr, SocketAddr},
-    time::{Duration, Instant, SystemTime},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    time::Instant,
 };
 
 pub mod packet;
 
-use packet::{ICMPEchoReply, ICMPEchoRequest, RecvPacket, SendPacket};
+use derive_enum_from_into::EnumFrom;
+use packet::{DecodeEchoReplyError, ICMPEchoReply, ICMPEchoRequest, RecvPacket, SendPacket};
 use socket2::{Domain, Protocol, Socket, Type};
+use thiserror::Error;
 
 #[derive(Debug)]
 pub enum IpVer {
@@ -33,7 +35,11 @@ impl fmt::Display for PingResponse {
             f,
             "{} -> id={:#X} seq={}",
             self.addr, self.data.ident, self.data.seq
-        )
+        )?;
+        if !self.data.payload.is_empty() {
+            write!(f, " payload={:X?}", self.data.payload)?;
+        }
+        Ok(())
     }
 }
 
@@ -45,7 +51,8 @@ impl Pinger {
         }?;
 
         // socket.set_nonblocking(true)?;
-        socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+        // socket.set_nodelay(true)?;
+        // socket.set_read_timeout(Some(Duration::from_secs(1)))?;
 
         let p = Pinger { socket };
 
@@ -67,7 +74,7 @@ impl Pinger {
         Ok(())
     }
 
-    pub fn recv(&self) -> io::Result<PingResponse> {
+    pub fn recv(&self) -> Result<PingResponse, RecvError> {
         let mut buf = [0u8; 28];
         let res = self.socket.recv_from(unsafe {
             &mut *(&mut buf as *const [u8] as *const [MaybeUninit<u8>] as *mut [MaybeUninit<u8>])
@@ -76,8 +83,15 @@ impl Pinger {
         let timestamp = Instant::now();
 
         Ok(PingResponse {
-            addr: res.1.as_socket().unwrap().ip(),
-            data: ICMPEchoReply::decode(&buf[20..]).unwrap(),
+            addr: res
+                .1
+                .as_socket()
+                .map(|v| SocketAddr::ip(&v))
+                .unwrap_or_else(|| {
+                    eprintln!("Invalid socketAddr {:?}", res.1);
+                    Ipv4Addr::UNSPECIFIED.into()
+                }),
+            data: ICMPEchoReply::decode(&buf[20..])?,
             timestamp,
         })
     }
@@ -97,13 +111,22 @@ impl Pinger {
 
     pub fn ping(&self, addr: IpAddr) -> io::Result<()> {
         self.send_packet(
-            ICMPEchoRequest {
+            &ICMPEchoRequest {
                 ident: 0xAD,
                 seq: 0,
+                payload: &[],
             },
             addr,
         )?;
 
         Ok(())
     }
+}
+
+#[derive(Debug, Error, EnumFrom)]
+pub enum RecvError {
+    #[error("IO: {0}")]
+    Io(io::Error),
+    #[error("Decode: {0}")]
+    Decode(DecodeEchoReplyError),
 }
