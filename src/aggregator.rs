@@ -1,6 +1,7 @@
 use std::{
-    io,
+    io, mem,
     net::{IpAddr, Ipv4Addr},
+    sync::{Arc, Mutex},
     thread::{self, sleep},
     time::{Duration, Instant},
 };
@@ -10,44 +11,29 @@ use fxhash::FxBuildHasher;
 
 use crate::ping::{IpVer, Pinger};
 
-pub struct PingAggregator<'a> {
-    pub pinger: &'a Pinger,
-    pub map: &'a DashMap<IpAddr, Instant, FxBuildHasher>,
+pub struct PingAggregator {
+    d: &'static SharedData,
 }
 
-impl PingAggregator<'_> {
+pub type ResponseTime = Option<u32>;
+
+struct SharedData {
+    pinger: Pinger,
+    requests: DashMap<IpAddr, Instant, FxBuildHasher>,
+}
+
+impl PingAggregator {
     pub fn new(ip_version: IpVer) -> io::Result<Self> {
-        let pinger: &_ = Box::leak(Box::new(Pinger::new(ip_version)?));
-        let map: &_ = Box::leak(Box::new(DashMap::with_hasher(FxBuildHasher::default())));
+        let pinger = Pinger::new(ip_version)?;
+        let requests = DashMap::with_hasher(FxBuildHasher::default());
 
-        thread::spawn(move || {
-            let map = map;
-            let pinger = pinger;
+        pinger
+            .socket
+            .set_read_timeout(Some(Duration::from_secs(10)))?;
 
-            loop {
-                let resp = match pinger.recv() {
-                    Ok(v) => v,
-                    Err(e) => {
-                        eprintln!("{}", e);
-                        continue;
-                    }
-                };
-
-                let start = match map.remove(&resp.addr) {
-                    Some(v) => v.1,
-                    None => {
-                        eprintln!("Ping from {} not found", resp.addr);
-                        continue;
-                    }
-                };
-
-                let dur = resp.timestamp - start;
-
-                println!("{}, {:?}", resp, dur);
-            }
-        });
-
-        Ok(PingAggregator { pinger, map })
+        Ok(PingAggregator {
+            d: Box::leak(Box::new(SharedData { pinger, requests })),
+        })
     }
     pub fn new_v4() -> io::Result<Self> {
         Self::new(IpVer::V4)
@@ -56,25 +42,73 @@ impl PingAggregator<'_> {
         Self::new(IpVer::V6)
     }
 
-    pub fn ping(&self, addr: IpAddr) -> io::Result<()> {
+    fn ping(&self, addr: IpAddr) -> io::Result<()> {
         let timestamp = Instant::now();
-        if let Some(v) = self.map.insert(addr, timestamp) {
+        if let Some(v) = self.d.requests.insert(addr, timestamp) {
             panic!("{},{:?}", addr, v)
         }
-        self.pinger.ping(addr)?;
+        self.d.pinger.ping(addr)?;
         Ok(())
     }
 
-    pub fn enumerate_addresses(&self, prefix_bits: u32) -> io::Result<()> {
+    pub fn enumerate_addresses(&self, prefix_bits: u32) -> io::Result<Vec<ResponseTime>> {
+        self.d.requests.clear();
+
         let suffix_bits = 32 - prefix_bits;
+
+        let listening = Arc::new(Mutex::new(true));
+        let listening_ = listening.clone();
+
+        let shared_d = self.d;
+        let handle = thread::spawn(move || {
+            let size = 2usize.pow(prefix_bits);
+            let mut map = Vec::with_capacity(size);
+            map.resize(size, None);
+            while *listening_.lock().unwrap() {
+                Self::listen_for_reply(shared_d, suffix_bits, &mut map);
+            }
+            map
+        });
+
         for i in 0..2u64.pow(prefix_bits) {
             let addr = Ipv4Addr::from_bits(
                 ((i as u32) << suffix_bits) + if prefix_bits < 32 { 1 } else { 0 },
             );
             self.ping(addr.into())?;
-            sleep(Duration::from_millis(10));
+            sleep(Duration::from_millis(5));
         }
 
-        Ok(())
+        sleep(Duration::from_secs(10));
+        *listening.lock().unwrap() = false;
+
+        Ok(handle.join().expect("Error from helper thread"))
+    }
+
+    #[inline]
+    fn listen_for_reply(d: &SharedData, suffix_bits: u32, map: &mut [ResponseTime]) {
+        let resp = match d.pinger.recv() {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("{}", e);
+                return;
+            }
+        };
+
+        let start = match d.requests.remove(&resp.addr) {
+            Some(v) => v.1,
+            None => {
+                eprintln!("Ping from {} not found", resp.addr);
+                return;
+            }
+        };
+
+        let dur = resp.timestamp - start;
+
+        map[(match resp.addr {
+            IpAddr::V4(ipv4_addr) => ipv4_addr.to_bits(),
+            IpAddr::V6(_) => todo!(),
+        } >> suffix_bits) as usize] = Some(dur.as_millis() as u32);
+
+        println!("{}, {:?}", resp, dur);
     }
 }

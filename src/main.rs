@@ -1,35 +1,314 @@
 #![allow(dead_code)]
 
-use std::{
-    error::Error,
-    net::{IpAddr, Ipv4Addr},
-    thread::sleep,
-    time::Duration,
-};
+use std::{error::Error, fs, net::IpAddr};
 
-use aggregator::PingAggregator;
+use aggregator::{PingAggregator, ResponseTime};
+use image::to_hilbert_image;
 use ping::Pinger;
 
 mod aggregator;
+mod image;
 mod ping;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let agg = PingAggregator::new_v4()?;
+    const N_BITS: u32 = 16;
 
-    agg.enumerate_addresses(12)?;
+    // let agg = PingAggregator::new_v4()?;
+    // let responses = agg.enumerate_addresses(N_BITS)?;
 
-    sleep(Duration::from_millis(10000));
+    // let slice: &[_] = &responses;
+    // fs::write("output.json", serde_json::to_string(slice).unwrap()).unwrap();
+
+    let responses: Vec<ResponseTime> =
+        serde_json::from_slice(&fs::read("output.json").unwrap()).unwrap();
+
+    let max = responses.iter().filter_map(|e| *e).max().unwrap();
+    let test = responses
+        .iter()
+        .map(|&e| e.map(|x| 1. - x as f32 / max as f32));
+
+    let im = to_hilbert_image(test, N_BITS);
+
+    im.save("output.png")?;
+
+    // let side = 2usize.pow(N_BITS / 2);
+    // for r in im.chunks(side) {
+    //     for e in r {
+    //         if e.is_some() {responses
+    //         } else {
+    //             print!("  ");
+    //         }
+    //     }
+    //     println!();
+    // }
 
     Ok(())
 }
 
-fn ping_host() -> Result<(), Box<dyn Error>> {
+fn ping_host(addr: IpAddr) -> Result<(), Box<dyn Error>> {
     let pinger = Pinger::new_v4()?;
-    pinger.ping(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)))?;
-    pinger.ping(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)))?;
+    pinger.ping(addr)?;
 
-    println!("{}", pinger.recv()?);
     println!("{}", pinger.recv()?);
 
     Ok(())
 }
+
+const TEST_RESPONSES: [ResponseTime; 256] = [
+    None,
+    Some(5),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(19),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(9),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(17),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(142),
+    None,
+    None,
+    None,
+    None,
+    Some(172),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(266),
+    Some(324),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(121),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(26),
+    None,
+    None,
+    Some(8),
+    Some(27),
+    None,
+    None,
+    None,
+    Some(18),
+    None,
+    Some(35),
+    None,
+    Some(20),
+    None,
+    Some(24),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(84),
+    None,
+    None,
+    None,
+    Some(114),
+    None,
+    None,
+    None,
+    None,
+    Some(16),
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(272),
+    Some(192),
+    None,
+    None,
+    None,
+    Some(339),
+    Some(280),
+    None,
+    None,
+    None,
+    None,
+    Some(235),
+    Some(0),
+    None,
+    None,
+    Some(8),
+    Some(183),
+    None,
+    None,
+    None,
+    None,
+    Some(130),
+    None,
+    Some(194),
+    None,
+    Some(359),
+    None,
+    Some(102),
+    Some(206),
+    Some(273),
+    Some(15),
+    None,
+    Some(107),
+    None,
+    None,
+    None,
+    Some(75),
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(357),
+    None,
+    Some(91),
+    None,
+    Some(81),
+    None,
+    None,
+    None,
+    Some(231),
+    Some(120),
+    Some(173),
+    Some(218),
+    Some(178),
+    None,
+    None,
+    None,
+    Some(137),
+    Some(135),
+    None,
+    None,
+    None,
+    Some(22),
+    Some(231),
+    None,
+    Some(294),
+    None,
+    None,
+    None,
+    None,
+    Some(162),
+    Some(197),
+    Some(103),
+    None,
+    None,
+    None,
+    None,
+    Some(13),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(207),
+    None,
+    None,
+    None,
+    None,
+    Some(210),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(265),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+];
