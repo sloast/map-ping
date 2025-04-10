@@ -2,7 +2,7 @@ use std::{
     fmt::{self, Debug},
     io,
     mem::MaybeUninit,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     time::Instant,
 };
 
@@ -20,10 +20,11 @@ pub enum IpVer {
 }
 
 pub struct Pinger {
+    pub ip_ver: IpVer,
     pub socket: Socket,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PingResponseMessage {
     pub addr: IpAddr,
     pub msg: IcmpMessage,
@@ -58,7 +59,10 @@ impl Pinger {
         // socket.set_nodelay(true)?;
         // socket.set_read_timeout(Some(Duration::from_secs(1)))?;
 
-        let p = Pinger { socket };
+        let p = Pinger {
+            socket,
+            ip_ver: ip_version,
+        };
 
         Ok(p)
     }
@@ -69,7 +73,7 @@ impl Pinger {
         Self::new(IpVer::V6)
     }
 
-    fn send_packet<T: SendPacket>(&self, packet: T, addr: IpAddr) -> io::Result<()> {
+    pub fn send_packet<T: SendPacket>(&self, packet: T, addr: IpAddr) -> io::Result<()> {
         let s_addr = SocketAddr::new(addr, 0);
 
         self.socket
@@ -86,25 +90,40 @@ impl Pinger {
 
         let timestamp = Instant::now();
 
-        let packet = Datagram::decode(&buf[..res.0])?;
+        println!("{:?}", buf);
 
-        let addr = match packet.message {
-            IcmpMessage::DestinationUnreachable(_, ip) | IcmpMessage::TimeExceeded(_, ip) => ip,
-            _ => packet.header.source,
+        let (msg, addr) = if let IpVer::V4 = self.ip_ver {
+            let packet = Datagram::decode(&buf[..res.0])?;
+
+            let addr = match packet.message {
+                IcmpMessage::DestinationUnreachable(_, ip) | IcmpMessage::TimeExceeded(_, ip) => ip,
+                _ => packet.header.source,
+            };
+
+            (packet.message, addr)
+        } else {
+            let message = IcmpMessage::decode(&buf[..res.0]).map_err(DatagramDecodeError::Icmp)?;
+
+            let addr = match message {
+                IcmpMessage::DestinationUnreachable(_, ip) | IcmpMessage::TimeExceeded(_, ip) => ip,
+                _ => res
+                    .1
+                    .as_socket()
+                    .map(|v| SocketAddr::ip(&v))
+                    .unwrap_or_else(|| {
+                        eprintln!("Invalid socketAddr {:?}", res.1);
+                        Ipv6Addr::UNSPECIFIED.into()
+                    }),
+            };
+
+            (message, addr)
         };
 
-        // let addr = res
-        //     .1
-        //     .as_socket()
-        //     .map(|v| SocketAddr::ip(&v))
-        //     .unwrap_or_else(|| {
-        //         eprintln!("Invalid socketAddr {:?}", res.1);
-        //         Ipv4Addr::UNSPECIFIED.into()
-        //     });
+        // let addr =
 
         Ok(PingResponseMessage {
             addr,
-            msg: packet.message,
+            msg,
             timestamp,
         })
     }

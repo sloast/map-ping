@@ -32,12 +32,10 @@ where
     fn parse(buf: &[u8]) -> Result<(Self, &[u8]), Self::Error>;
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum IcmpMessage {
-    EchoRequest(IcmpEchoRequest),
     EchoReply(IcmpEchoReply),
     DestinationUnreachable(u8, IpAddr),
-    RedirectMessage(u8),
     TimeExceeded(u8, IpAddr),
 }
 
@@ -73,14 +71,9 @@ impl RecvPacket for IcmpMessage {
                 IcmpMessage::EchoReply(pkt)
             }
             (3, c) => IcmpMessage::DestinationUnreachable(c, dest!()),
-            (5, c) => IcmpMessage::RedirectMessage(c),
             (11, c) => IcmpMessage::TimeExceeded(c, dest!()),
             x => return Err(IcmpDecodeError::WrongType(x)),
         })
-
-        // if buf.len() > ICMP_HEADER_LEN {
-        //     pkt.payload
-        // }
     }
 }
 

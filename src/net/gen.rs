@@ -10,6 +10,7 @@ use dashmap::DashMap;
 use fxhash::FxBuildHasher;
 
 use super::{
+    packet::IcmpMessage,
     ping::{IpVer, Pinger},
     Response,
 };
@@ -99,8 +100,11 @@ impl PingAggregator {
             }
         };
 
-        let start = match d.requests.remove(&resp.addr) {
-            Some(v) => v.1,
+        let start = match match resp.msg {
+            IcmpMessage::EchoReply(_) => d.requests.remove(&resp.addr).map(|x| x.1),
+            _ => d.requests.get(&resp.addr).as_deref().cloned(),
+        } {
+            Some(v) => v,
             None => {
                 eprintln!("Ping from {} not found: {:?}", resp.addr, resp);
                 return;
