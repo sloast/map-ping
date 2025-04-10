@@ -1,5 +1,5 @@
 use std::{
-    io, mem,
+    io,
     net::{IpAddr, Ipv4Addr},
     sync::{Arc, Mutex},
     thread::{self, sleep},
@@ -9,7 +9,7 @@ use std::{
 use dashmap::DashMap;
 use fxhash::FxBuildHasher;
 
-use crate::ping::{IpVer, Pinger};
+use super::ping::{IpVer, Pinger};
 
 pub struct PingAggregator {
     d: &'static SharedData,
@@ -62,7 +62,8 @@ impl PingAggregator {
         let shared_d = self.d;
         let handle = thread::spawn(move || {
             let size = 2usize.pow(prefix_bits);
-            let mut map = Vec::with_capacity(size);
+            let mut map = Vec::new();
+            map.reserve_exact(size);
             map.resize(size, None);
             while *listening_.lock().unwrap() {
                 Self::listen_for_reply(shared_d, suffix_bits, &mut map);

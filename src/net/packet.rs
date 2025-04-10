@@ -57,6 +57,23 @@ impl ICMPHeader {
     }
 }
 
+impl RecvPacket for ICMPHeader {
+    type Error = usize;
+
+    #[inline]
+    fn decode(buf: &[u8]) -> Result<Self, Self::Error> {
+        if buf.len() == 8 {
+            Ok(ICMPHeader {
+                type_: buf[0],
+                code: buf[1],
+                extra_fields: buf[4..8].try_into().unwrap(),
+            })
+        } else {
+            Err(buf.len())
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ICMPEchoRequest<'a> {
     pub ident: u16,
@@ -92,23 +109,6 @@ impl From<&ICMPEchoRequest<'_>> for ICMPHeader {
                 (value.seq >> 8) as u8,
                 value.seq as u8,
             ],
-        }
-    }
-}
-
-impl RecvPacket for ICMPHeader {
-    type Error = usize;
-
-    #[inline]
-    fn decode(buf: &[u8]) -> Result<Self, Self::Error> {
-        if buf.len() == 8 {
-            Ok(ICMPHeader {
-                type_: buf[0],
-                code: buf[1],
-                extra_fields: buf[4..8].try_into().unwrap(),
-            })
-        } else {
-            Err(buf.len())
         }
     }
 }

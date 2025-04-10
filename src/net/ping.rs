@@ -5,10 +5,8 @@ use std::{
     time::Instant,
 };
 
-pub mod packet;
-
+use super::packet::{DecodeEchoReplyError, ICMPEchoReply, ICMPEchoRequest, RecvPacket, SendPacket};
 use derive_enum_from_into::EnumFrom;
-use packet::{DecodeEchoReplyError, ICMPEchoReply, ICMPEchoRequest, RecvPacket, SendPacket};
 use socket2::{Domain, Protocol, Socket, Type};
 use thiserror::Error;
 

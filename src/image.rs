@@ -1,3 +1,4 @@
+use colorous::Color;
 use image::{Rgb, RgbImage};
 
 pub fn hilbert_transform<T: Default + Clone>(responses: &[T], n_bits: u32) -> Vec<T> {
@@ -32,17 +33,21 @@ fn hilbert(layer: u32, i: usize) -> (u32, u32) {
     }
 }
 
-pub fn to_hilbert_image(data: impl IntoIterator<Item = Option<f32>>, n_bits: u32) -> RgbImage {
+pub fn to_hilbert_image<T>(
+    f: impl Fn(T) -> Color,
+    data: impl IntoIterator<Item = Option<T>>,
+    n_bits: u32,
+) -> RgbImage {
     let n_layers = n_bits / 2;
     let side = 2u32.pow(n_layers);
 
     let mut im = RgbImage::new(side, side);
 
     for (i, ov) in data.into_iter().enumerate() {
-        if let Some(v) = ov {
+        if let Some(c) = ov {
             let (x, y) = hilbert(n_layers - 1, i);
-            let c = (v * 255.) as u8;
-            im.put_pixel(x, y, Rgb([c, c, c]));
+            let c = f(c);
+            im.put_pixel(x, y, Rgb([c.r, c.g, c.b]));
         }
     }
 

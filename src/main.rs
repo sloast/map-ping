@@ -2,13 +2,12 @@
 
 use std::{error::Error, fs, net::IpAddr};
 
-use aggregator::{PingAggregator, ResponseTime};
+use colorous::Color;
 use image::to_hilbert_image;
-use ping::Pinger;
+use net::{aggregator::ResponseTime, ping::Pinger};
 
-mod aggregator;
 mod image;
-mod ping;
+mod net;
 
 fn main() -> Result<(), Box<dyn Error>> {
     const N_BITS: u32 = 16;
@@ -22,27 +21,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     let responses: Vec<ResponseTime> =
         serde_json::from_slice(&fs::read("output.json").unwrap()).unwrap();
 
-    let max = responses.iter().filter_map(|e| *e).max().unwrap();
-    let test = responses
-        .iter()
-        .map(|&e| e.map(|x| 1. - x as f32 / max as f32));
+    // let responses: Vec<_> = (0..2u32.pow(N_BITS)).map(Some).collect();
 
-    let im = to_hilbert_image(test, N_BITS);
+    let test = responses;
+    // .iter().map(|e| {
+    //     e.map(|x| {
+    //         let val = 1. - x as f64 / 250.;
+    //         colorous::CUBEHELIX.eval_continuous(val)
+    //     })
+    // });
+
+    let im = to_hilbert_image(cube_helix, test, N_BITS);
 
     im.save("output.png")?;
 
-    // let side = 2usize.pow(N_BITS / 2);
-    // for r in im.chunks(side) {
-    //     for e in r {
-    //         if e.is_some() {responses
-    //         } else {
-    //             print!("  ");
-    //         }
-    //     }
-    //     println!();
-    // }
-
     Ok(())
+}
+
+#[inline]
+fn cube_helix(v: u32) -> Color {
+    colorous::CUBEHELIX.eval_continuous(0.9 / (0.02 * v as f64 + 1.) + 0.1)
 }
 
 fn ping_host(addr: IpAddr) -> Result<(), Box<dyn Error>> {
