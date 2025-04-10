@@ -9,18 +9,22 @@ use std::{
 use dashmap::DashMap;
 use fxhash::FxBuildHasher;
 
-use super::ping::{IpVer, Pinger};
+use super::{
+    ping::{IpVer, Pinger},
+    Response,
+};
 
 pub struct PingAggregator {
     d: &'static SharedData,
 }
 
-pub type ResponseTime = Option<u32>;
-
 struct SharedData {
     pinger: Pinger,
     requests: DashMap<IpAddr, Instant, FxBuildHasher>,
 }
+
+pub type ResponseVec = Vec<Option<Response>>;
+pub type ResponseElem = Option<Response>;
 
 impl PingAggregator {
     pub fn new(ip_version: IpVer) -> io::Result<Self> {
@@ -51,7 +55,7 @@ impl PingAggregator {
         Ok(())
     }
 
-    pub fn enumerate_addresses(&self, prefix_bits: u32) -> io::Result<Vec<ResponseTime>> {
+    pub fn enumerate_addresses(&self, prefix_bits: u32) -> io::Result<ResponseVec> {
         self.d.requests.clear();
 
         let suffix_bits = 32 - prefix_bits;
@@ -86,7 +90,7 @@ impl PingAggregator {
     }
 
     #[inline]
-    fn listen_for_reply(d: &SharedData, suffix_bits: u32, map: &mut [ResponseTime]) {
+    fn listen_for_reply(d: &SharedData, suffix_bits: u32, map: &mut [ResponseElem]) {
         let resp = match d.pinger.recv() {
             Ok(v) => v,
             Err(e) => {
@@ -98,18 +102,21 @@ impl PingAggregator {
         let start = match d.requests.remove(&resp.addr) {
             Some(v) => v.1,
             None => {
-                eprintln!("Ping from {} not found", resp.addr);
+                eprintln!("Ping from {} not found: {:?}", resp.addr, resp);
                 return;
             }
         };
 
         let dur = resp.timestamp - start;
+        // println!("{}, {:?}", resp, dur);
 
-        map[(match resp.addr {
-            IpAddr::V4(ipv4_addr) => ipv4_addr.to_bits(),
-            IpAddr::V6(_) => todo!(),
-        } >> suffix_bits) as usize] = Some(dur.as_millis() as u32);
-
-        println!("{}, {:?}", resp, dur);
+        map[match resp.addr {
+            IpAddr::V4(addr) => (addr.to_bits() >> suffix_bits) as usize,
+            IpAddr::V6(addr) => (addr.to_bits() >> suffix_bits) as usize,
+        }] = Some(Response {
+            ip: resp.addr,
+            roundtrip: dur,
+            response_type: resp.msg.into(),
+        });
     }
 }

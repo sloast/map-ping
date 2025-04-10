@@ -1,16 +1,19 @@
 use std::{
-    fmt, io,
+    fmt::{self, Debug},
+    io,
     mem::MaybeUninit,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     time::Instant,
 };
 
-use super::packet::{DecodeEchoReplyError, ICMPEchoReply, ICMPEchoRequest, RecvPacket, SendPacket};
-use derive_enum_from_into::EnumFrom;
+use super::packet::{
+    Datagram, DatagramDecodeError, IcmpEchoRequest, IcmpMessage, RecvPacket, SendPacket,
+};
+use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, Socket, Type};
 use thiserror::Error;
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum IpVer {
     V4,
     V6,
@@ -21,25 +24,28 @@ pub struct Pinger {
 }
 
 #[derive(Debug)]
-pub struct PingResponse {
+pub struct PingResponseMessage {
     pub addr: IpAddr,
-    pub data: ICMPEchoReply,
+    pub msg: IcmpMessage,
     pub timestamp: Instant,
 }
 
-impl fmt::Display for PingResponse {
+impl fmt::Display for PingResponseMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} -> id={:#X} seq={}",
-            self.addr, self.data.ident, self.data.seq
-        )?;
-        if !self.data.payload.is_empty() {
-            write!(f, " payload={:X?}", self.data.payload)?;
-        }
-        Ok(())
+        write!(f, "{} -> ", self.addr)?;
+        self.msg.fmt(f)
     }
 }
+
+// write!(
+//     f,
+//     "{} -> id={:#X} seq={}",
+//     self.addr, self.data.ident, self.data.seq
+// )?;
+// if !self.data.payload.is_empty() {
+//     write!(f, " payload={:X?}", self.data.payload)?;
+// }
+// Ok(())
 
 impl Pinger {
     pub fn new(ip_version: IpVer) -> io::Result<Self> {
@@ -72,24 +78,33 @@ impl Pinger {
         Ok(())
     }
 
-    pub fn recv(&self) -> Result<PingResponse, RecvError> {
-        let mut buf = [0u8; 28];
+    pub fn recv(&self) -> Result<PingResponseMessage, RecvError> {
+        let mut buf = [0u8; 80];
         let res = self.socket.recv_from(unsafe {
             &mut *(&mut buf as *const [u8] as *const [MaybeUninit<u8>] as *mut [MaybeUninit<u8>])
         })?;
 
         let timestamp = Instant::now();
 
-        Ok(PingResponse {
-            addr: res
-                .1
-                .as_socket()
-                .map(|v| SocketAddr::ip(&v))
-                .unwrap_or_else(|| {
-                    eprintln!("Invalid socketAddr {:?}", res.1);
-                    Ipv4Addr::UNSPECIFIED.into()
-                }),
-            data: ICMPEchoReply::decode(&buf[20..])?,
+        let packet = Datagram::decode(&buf[..res.0])?;
+
+        let addr = match packet.message {
+            IcmpMessage::DestinationUnreachable(_, ip) | IcmpMessage::TimeExceeded(_, ip) => ip,
+            _ => packet.header.source,
+        };
+
+        // let addr = res
+        //     .1
+        //     .as_socket()
+        //     .map(|v| SocketAddr::ip(&v))
+        //     .unwrap_or_else(|| {
+        //         eprintln!("Invalid socketAddr {:?}", res.1);
+        //         Ipv4Addr::UNSPECIFIED.into()
+        //     });
+
+        Ok(PingResponseMessage {
+            addr,
+            msg: packet.message,
             timestamp,
         })
     }
@@ -109,10 +124,10 @@ impl Pinger {
 
     pub fn ping(&self, addr: IpAddr) -> io::Result<()> {
         self.send_packet(
-            &ICMPEchoRequest {
+            &IcmpEchoRequest {
                 ident: 0xAD,
                 seq: 0,
-                payload: &[],
+                payload: Vec::new(),
             },
             addr,
         )?;
@@ -121,10 +136,10 @@ impl Pinger {
     }
 }
 
-#[derive(Debug, Error, EnumFrom)]
+#[derive(Debug, Error)]
 pub enum RecvError {
     #[error("IO: {0}")]
-    Io(io::Error),
+    Io(#[from] io::Error),
     #[error("Decode: {0}")]
-    Decode(DecodeEchoReplyError),
+    Decode(#[from] DatagramDecodeError),
 }

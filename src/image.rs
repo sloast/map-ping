@@ -34,7 +34,7 @@ fn hilbert(layer: u32, i: usize) -> (u32, u32) {
 }
 
 pub fn to_hilbert_image<T>(
-    f: impl Fn(T) -> Color,
+    f: impl Fn(T) -> Option<Color>,
     data: impl IntoIterator<Item = Option<T>>,
     n_bits: u32,
 ) -> RgbImage {
@@ -44,9 +44,8 @@ pub fn to_hilbert_image<T>(
     let mut im = RgbImage::new(side, side);
 
     for (i, ov) in data.into_iter().enumerate() {
-        if let Some(c) = ov {
+        if let Some(c) = ov.and_then(&f) {
             let (x, y) = hilbert(n_layers - 1, i);
-            let c = f(c);
             im.put_pixel(x, y, Rgb([c.r, c.g, c.b]));
         }
     }
