@@ -1,6 +1,5 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use derive_enum_from_into::EnumFrom;
 use thiserror::Error;
 
 use super::ping::IpVer;
@@ -73,16 +72,18 @@ pub enum IcmpMessage {
     TimeExceeded(u8, IpAddr),
 }
 
-#[derive(Debug, Error, EnumFrom)]
+#[derive(Debug, Error)]
 pub enum IcmpDecodeError {
     #[error("Invalid Length: {0}")]
     LengthError(usize),
     #[error("Invalid Type: {0:?}")]
     WrongType((u8, u8)),
     #[error("Invalid IP Header in payload: {0}")]
-    IpHeaderError(IpHeaderError),
+    IpHeaderError(#[from] IpHeaderError),
     #[error(transparent)]
-    TryFromSlice(std::array::TryFromSliceError),
+    TryFromSlice(#[from] std::array::TryFromSliceError),
+    #[error("Ignored packet type")]
+    Ignored((u8, u8)),
 }
 
 impl RecvPacket for IcmpMessage {
@@ -119,6 +120,8 @@ impl RecvPacket for IcmpMessage {
                 IcmpMessage::DestinationUnreachable(code, dest!())
             } else if type_ == V::TIME_EXCEEDED_TYPE {
                 IcmpMessage::TimeExceeded(code, dest!())
+            } else if type_ == V::ECHO_REQUEST_TYPE {
+                return Err(IcmpDecodeError::Ignored((type_, code)));
             } else {
                 return Err(IcmpDecodeError::WrongType((type_, code)));
             },

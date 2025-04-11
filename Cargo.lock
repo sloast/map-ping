@@ -17,7 +17,6 @@ dependencies = [
  "colorous",
  "ctrlc",
  "dashmap",
- "derive-enum-from-into",
  "fxhash",
  "image",
  "serde",
@@ -347,17 +346,6 @@ dependencies = [
  "lock_api",
  "once_cell",
  "parking_lot_core",
-]
-
-[[package]]
-name = "derive-enum-from-into"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42e5ddace13a8459cb452b19e01f59f16d3e2049c8b808f338a13eeadc326e33"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn",
 ]
 
 [[package]]

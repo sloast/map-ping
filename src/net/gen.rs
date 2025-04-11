@@ -1,6 +1,6 @@
 use std::{
-    io,
-    net::{IpAddr, Ipv4Addr},
+    io::{self, Write},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{Arc, Mutex},
     thread::{self, sleep},
     time::{Duration, Instant},
@@ -9,14 +9,17 @@ use std::{
 use dashmap::DashMap;
 use fxhash::FxBuildHasher;
 
+use crate::net::packet::IcmpDecodeError;
+
 use super::{
-    packet::IcmpMessage,
-    ping::{IpVer, Pinger},
+    packet::{DatagramDecodeError, IcmpMessage},
+    ping::{IpVer, Pinger, RecvError},
     Response,
 };
 
 pub struct PingAggregator {
     d: &'static SharedData,
+    ip_ver: IpVer,
 }
 
 struct SharedData {
@@ -38,6 +41,7 @@ impl PingAggregator {
 
         Ok(PingAggregator {
             d: Box::leak(Box::new(SharedData { pinger, requests })),
+            ip_ver: ip_version,
         })
     }
     pub fn new_v4() -> io::Result<Self> {
@@ -76,11 +80,38 @@ impl PingAggregator {
             map
         });
 
-        for i in 0..2u64.pow(prefix_bits) {
-            let addr = Ipv4Addr::from_bits(
-                ((i as u32) << suffix_bits) + if prefix_bits < 32 { 1 } else { 0 },
-            );
-            self.ping(addr.into())?;
+        const PROGRESS_BAR_LEN: u64 = 32;
+        let n = 2u64.pow(prefix_bits);
+
+        let mut spinner = "\u{2807}\u{280B}\u{2819}\u{2838}\u{2834}\u{2826}"
+            .chars()
+            .cycle();
+        let start = Instant::now();
+
+        for i in 0..n {
+            if i % 20 == 0 {
+                let c = i * PROGRESS_BAR_LEN / n;
+                let time = Instant::now() - start;
+                print!(
+                    "  {} [{}:{}:{:.2}] {}{} {}%     \r",
+                    spinner.next().unwrap(),
+                    time.as_secs() / 3600,
+                    time.as_secs() / 60,
+                    time.as_secs_f32(),
+                    "\u{2588}".repeat(c as usize),
+                    " ".repeat((PROGRESS_BAR_LEN - c) as usize),
+                    i * 100 / n
+                );
+                io::stdout().flush()?;
+            }
+            let addr: IpAddr = match self.ip_ver {
+                IpVer::V4 => Ipv4Addr::from_bits(
+                    ((i as u32) << suffix_bits) + if prefix_bits < 32 { 1 } else { 0 },
+                )
+                .into(),
+                IpVer::V6 => Ipv6Addr::from_bits((i as u128) << suffix_bits).into(),
+            };
+            self.ping(addr)?;
             sleep(Duration::from_millis(5));
         }
 
@@ -95,7 +126,12 @@ impl PingAggregator {
         let resp = match d.pinger.recv() {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("{}", e);
+                if !matches!(
+                    e,
+                    RecvError::Decode(DatagramDecodeError::Icmp(IcmpDecodeError::Ignored(_)))
+                ) {
+                    eprintln!("{}", e);
+                }
                 return;
             }
         };
