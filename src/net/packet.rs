@@ -5,15 +5,49 @@ use thiserror::Error;
 
 use super::ping::IpVer;
 
-const ICMP_HEADER_LEN: usize = 8;
+pub trait IcmpVer {
+    const VERSION: IpVer;
+    const ICMP_HEADER_LEN: usize;
+    const ECHO_REQUEST_TYPE: u8;
+    const ECHO_REQUEST_CODE: u8;
+    const ECHO_REPLY_TYPE: u8;
+    const ECHO_REPLY_CODE: u8;
+    const DESTINATION_UNREACHABLE_TYPE: u8;
+    const TIME_EXCEEDED_TYPE: u8;
+}
 
-const ECHO_REQUEST_TYPE_V4: u8 = 8;
-const ECHO_REQUEST_CODE_V4: u8 = 0;
-const ECHO_REPLY_TYPE_V4: u8 = 0;
-const ECHO_REPLY_CODE_V4: u8 = 0;
+pub struct IcmpV4 {}
+impl IcmpVer for IcmpV4 {
+    const VERSION: IpVer = IpVer::V4;
+    const ICMP_HEADER_LEN: usize = 8;
+    const ECHO_REQUEST_TYPE: u8 = 8;
+    const ECHO_REQUEST_CODE: u8 = 0;
+    const ECHO_REPLY_TYPE: u8 = 0;
+    const ECHO_REPLY_CODE: u8 = 0;
+    const DESTINATION_UNREACHABLE_TYPE: u8 = 3;
+    const TIME_EXCEEDED_TYPE: u8 = 11;
+}
+
+pub struct IcmpV6 {}
+impl IcmpVer for IcmpV6 {
+    const VERSION: IpVer = IpVer::V6;
+    const ICMP_HEADER_LEN: usize = 4;
+    const ECHO_REQUEST_TYPE: u8 = 128;
+    const ECHO_REQUEST_CODE: u8 = 0;
+    const ECHO_REPLY_TYPE: u8 = 129;
+    const ECHO_REPLY_CODE: u8 = 0;
+    const DESTINATION_UNREACHABLE_TYPE: u8 = 1;
+    const TIME_EXCEEDED_TYPE: u8 = 3;
+}
+
+macro_rules! from_bytes {
+    ($ty:ty: $bytes:expr) => {
+        <$ty>::from_be_bytes($bytes.try_into()?)
+    };
+}
 
 pub trait SendPacket {
-    fn encode(self) -> impl AsRef<[u8]>;
+    fn encode<V: IcmpVer>(self, source: IpAddr, dest: IpAddr) -> Vec<u8>;
 }
 
 pub trait RecvPacket
@@ -21,7 +55,7 @@ where
     Self: Sized,
 {
     type Error;
-    fn decode(buf: &[u8]) -> Result<Self, Self::Error>;
+    fn decode<V: IcmpVer>(buf: &[u8]) -> Result<Self, Self::Error>;
 }
 
 pub trait Parse
@@ -41,20 +75,25 @@ pub enum IcmpMessage {
 
 #[derive(Debug, Error, EnumFrom)]
 pub enum IcmpDecodeError {
-    #[error("Header Length: {0}")]
-    HeaderError(usize),
+    #[error("Invalid Length: {0}")]
+    LengthError(usize),
     #[error("Invalid Type: {0:?}")]
     WrongType((u8, u8)),
     #[error("Invalid IP Header in payload: {0}")]
     IpHeaderError(IpHeaderError),
+    #[error(transparent)]
+    TryFromSlice(std::array::TryFromSliceError),
 }
 
 impl RecvPacket for IcmpMessage {
     type Error = IcmpDecodeError;
 
-    fn decode(buf: &[u8]) -> Result<Self, Self::Error> {
-        let header = IcmpHeader::decode(&buf[..ICMP_HEADER_LEN])?;
-        let payload = &buf[ICMP_HEADER_LEN..];
+    fn decode<V: IcmpVer>(buf: &[u8]) -> Result<Self, Self::Error> {
+        if buf.len() < V::ICMP_HEADER_LEN {
+            return Err(IcmpDecodeError::LengthError(buf.len()));
+        }
+        let (type_, code) = (buf[0], buf[1]);
+        let payload = &buf[V::ICMP_HEADER_LEN..];
 
         macro_rules! dest {
             () => {
@@ -62,18 +101,28 @@ impl RecvPacket for IcmpMessage {
             };
         }
 
-        Ok(match (header.type_, header.code) {
-            (0, 0) => {
-                let mut pkt = IcmpEchoReply::try_from(header).unwrap();
-                if buf.len() > ICMP_HEADER_LEN {
+        Ok(
+            if type_ == V::ECHO_REPLY_TYPE && code == V::ECHO_REPLY_CODE {
+                if buf.len() < 8 {
+                    return Err(IcmpDecodeError::LengthError(buf.len()));
+                }
+                let mut pkt = IcmpEchoReply {
+                    ident: from_bytes!(u16: buf[4..6]),
+                    seq: from_bytes!(u16: buf[6..8]),
+                    payload: Vec::new(),
+                };
+                if !payload.is_empty() {
                     pkt.payload.extend_from_slice(payload);
                 }
                 IcmpMessage::EchoReply(pkt)
-            }
-            (3, c) => IcmpMessage::DestinationUnreachable(c, dest!()),
-            (11, c) => IcmpMessage::TimeExceeded(c, dest!()),
-            x => return Err(IcmpDecodeError::WrongType(x)),
-        })
+            } else if type_ == V::DESTINATION_UNREACHABLE_TYPE {
+                IcmpMessage::DestinationUnreachable(code, dest!())
+            } else if type_ == V::TIME_EXCEEDED_TYPE {
+                IcmpMessage::TimeExceeded(code, dest!())
+            } else {
+                return Err(IcmpDecodeError::WrongType((type_, code)));
+            },
+        )
     }
 }
 
@@ -95,9 +144,9 @@ impl RecvPacket for Datagram {
     type Error = DatagramDecodeError;
 
     #[inline]
-    fn decode(buf: &[u8]) -> Result<Self, Self::Error> {
+    fn decode<V: IcmpVer>(buf: &[u8]) -> Result<Self, Self::Error> {
         let (header, rem) = IpHeader::parse(buf)?;
-        let message = IcmpMessage::decode(rem)?;
+        let message = IcmpMessage::decode::<V>(rem)?;
         Ok(Datagram { header, message })
     }
 }
@@ -117,15 +166,7 @@ pub enum IpHeaderError {
     #[error("Header Length: {0}")]
     Length(usize),
     #[error(transparent)]
-    Other(#[from] anyhow::Error),
-    #[error(transparent)]
     TryFromSlice(#[from] std::array::TryFromSliceError),
-}
-
-macro_rules! from_bytes {
-    ($ty:ty: $bytes:expr) => {
-        <$ty>::from_be_bytes($bytes.try_into()?)
-    };
 }
 
 macro_rules! parse_ip {
@@ -171,60 +212,6 @@ impl Parse for IpHeader {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct IcmpHeader {
-    type_: u8,
-    code: u8,
-    extra_fields: [u8; 4],
-}
-
-impl SendPacket for &IcmpHeader {
-    #[inline]
-    #[allow(refining_impl_trait)]
-    fn encode(self) -> impl AsRef<[u8]> {
-        let mut buf = Vec::new();
-        self.encode_vec(&mut buf);
-        buf
-    }
-}
-
-impl IcmpHeader {
-    #[inline]
-    fn encode_vec(&self, buf: &mut Vec<u8>) {
-        buf.push(self.type_);
-        buf.push(self.code);
-        buf.extend([0, 0]);
-        buf.extend_from_slice(&self.extra_fields);
-
-        let mut chksum = 0;
-        for i in [0, 4, 6] {
-            chksum += ((buf[i] as u16) << 8) + buf[i + 1] as u16;
-        }
-
-        let cmpl = !chksum;
-
-        buf[2] = (cmpl >> 8) as u8;
-        buf[3] = cmpl as u8;
-    }
-}
-
-impl RecvPacket for IcmpHeader {
-    type Error = usize;
-
-    #[inline]
-    fn decode(buf: &[u8]) -> Result<Self, Self::Error> {
-        if buf.len() == 8 {
-            Ok(IcmpHeader {
-                type_: buf[0],
-                code: buf[1],
-                extra_fields: buf[4..8].try_into().unwrap(),
-            })
-        } else {
-            Err(buf.len())
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct IcmpEchoRequest {
     pub ident: u16,
@@ -240,63 +227,63 @@ pub struct IcmpEchoReply {
 }
 
 impl SendPacket for &IcmpEchoRequest {
-    fn encode(self) -> impl AsRef<[u8]> {
-        let mut buf = Vec::with_capacity(ICMP_HEADER_LEN + self.payload.len());
-        IcmpHeader::from(self).encode_vec(&mut buf);
+    fn encode<V: IcmpVer>(self, source: IpAddr, dest: IpAddr) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(V::ICMP_HEADER_LEN + self.payload.len());
+
+        buf.push(V::ECHO_REQUEST_TYPE);
+        buf.push(V::ECHO_REQUEST_CODE);
+        buf.extend([0, 0]);
+        buf.extend_from_slice(&[
+            (self.ident >> 8) as u8,
+            self.ident as u8,
+            (self.seq >> 8) as u8,
+            self.seq as u8,
+        ]);
         buf.extend_from_slice(&self.payload);
+
+        let chksum = match V::VERSION {
+            IpVer::V4 => {
+                let mut chksum = 0;
+                for i in [0, 4, 6] {
+                    chksum =
+                        ones_complement_add(chksum, ((buf[i] as u16) << 8) + buf[i + 1] as u16);
+                }
+
+                !chksum
+            }
+            IpVer::V6 => {
+                macro_rules! as_v6 {
+                    ($ip:expr) => {
+                        match $ip {
+                            IpAddr::V4(_) => panic!("Invalid ipv6: {}", $ip),
+                            IpAddr::V6(x) => x,
+                        }
+                    };
+                }
+
+                let mut pseudo_header = [0u8; 16 + 16 + 8];
+                pseudo_header[0..16].copy_from_slice(&as_v6!(source).octets());
+                pseudo_header[16..32].copy_from_slice(&as_v6!(dest).octets());
+                pseudo_header[32..36].copy_from_slice(&(buf.len() as u32).to_be_bytes());
+                pseudo_header[39] = 58;
+
+                !pseudo_header
+                    .chunks(2)
+                    .chain(buf.chunks(2))
+                    .map(|x| u16::from_be_bytes([x[0], x.get(1).cloned().unwrap_or(0)]))
+                    .reduce(ones_complement_add)
+                    .unwrap()
+            }
+        };
+
+        buf[2] = (chksum >> 8) as u8;
+        buf[3] = chksum as u8;
+
         buf
     }
 }
 
-impl From<&IcmpEchoRequest> for IcmpHeader {
-    #[inline]
-    fn from(value: &IcmpEchoRequest) -> Self {
-        IcmpHeader {
-            type_: ECHO_REQUEST_TYPE_V4,
-            code: ECHO_REQUEST_CODE_V4,
-            extra_fields: [
-                (value.ident >> 8) as u8,
-                value.ident as u8,
-                (value.seq >> 8) as u8,
-                value.seq as u8,
-            ],
-        }
-    }
-}
-
-impl TryFrom<IcmpHeader> for IcmpEchoReply {
-    type Error = (u8, u8);
-
-    #[inline]
-    fn try_from(value: IcmpHeader) -> Result<Self, Self::Error> {
-        if value.type_ != ECHO_REPLY_TYPE_V4 || value.code != ECHO_REPLY_CODE_V4 {
-            return Err((value.type_, value.code));
-        }
-
-        Ok(IcmpEchoReply {
-            ident: ((value.extra_fields[0] as u16) << 8) + value.extra_fields[1] as u16,
-            seq: ((value.extra_fields[2] as u16) << 8) + value.extra_fields[3] as u16,
-            payload: Vec::new(),
-        })
-    }
-}
-
-#[derive(Debug, Error, EnumFrom)]
-pub enum DecodeEchoReplyError {
-    #[error("Header Length: {0}")]
-    HeaderError(<IcmpHeader as RecvPacket>::Error),
-    #[error("WrongType: {0:?}")]
-    WrongType(<IcmpEchoReply as TryFrom<IcmpHeader>>::Error),
-}
-
-impl RecvPacket for IcmpEchoReply {
-    type Error = DecodeEchoReplyError;
-
-    fn decode(buf: &[u8]) -> Result<Self, Self::Error> {
-        let mut pkt: IcmpEchoReply = IcmpHeader::decode(&buf[..ICMP_HEADER_LEN])?.try_into()?;
-        if buf.len() > ICMP_HEADER_LEN {
-            pkt.payload.extend_from_slice(&buf[ICMP_HEADER_LEN..])
-        }
-        Ok(pkt)
-    }
+fn ones_complement_add(a: u16, b: u16) -> u16 {
+    let s = a as u32 + b as u32;
+    (s as u16) + ((s >> 16) as u16)
 }

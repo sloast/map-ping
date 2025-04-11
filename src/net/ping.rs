@@ -6,6 +6,8 @@ use std::{
     time::Instant,
 };
 
+use crate::net::packet::{IcmpV4, IcmpV6};
+
 use super::packet::{
     Datagram, DatagramDecodeError, IcmpEchoRequest, IcmpMessage, RecvPacket, SendPacket,
 };
@@ -76,8 +78,14 @@ impl Pinger {
     pub fn send_packet<T: SendPacket>(&self, packet: T, addr: IpAddr) -> io::Result<()> {
         let s_addr = SocketAddr::new(addr, 0);
 
-        self.socket
-            .send_to(packet.encode().as_ref(), &s_addr.into())?;
+        let local_addr = self.socket.local_addr()?.as_socket().unwrap().ip();
+
+        let buf = match addr {
+            IpAddr::V4(_) => packet.encode::<IcmpV4>(local_addr, addr),
+            IpAddr::V6(_) => packet.encode::<IcmpV6>(local_addr, addr),
+        };
+
+        self.socket.send_to(&buf, &s_addr.into())?;
 
         Ok(())
     }
@@ -90,10 +98,8 @@ impl Pinger {
 
         let timestamp = Instant::now();
 
-        println!("{:?}", buf);
-
         let (msg, addr) = if let IpVer::V4 = self.ip_ver {
-            let packet = Datagram::decode(&buf[..res.0])?;
+            let packet = Datagram::decode::<IcmpV4>(&buf[..res.0])?;
 
             let addr = match packet.message {
                 IcmpMessage::DestinationUnreachable(_, ip) | IcmpMessage::TimeExceeded(_, ip) => ip,
@@ -102,7 +108,8 @@ impl Pinger {
 
             (packet.message, addr)
         } else {
-            let message = IcmpMessage::decode(&buf[..res.0]).map_err(DatagramDecodeError::Icmp)?;
+            let message =
+                IcmpMessage::decode::<IcmpV6>(&buf[..res.0]).map_err(DatagramDecodeError::Icmp)?;
 
             let addr = match message {
                 IcmpMessage::DestinationUnreachable(_, ip) | IcmpMessage::TimeExceeded(_, ip) => ip,
@@ -118,8 +125,6 @@ impl Pinger {
 
             (message, addr)
         };
-
-        // let addr =
 
         Ok(PingResponseMessage {
             addr,

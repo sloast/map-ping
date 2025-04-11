@@ -2,14 +2,13 @@
 
 use std::{
     fs,
+    io::ErrorKind,
     net::IpAddr,
     process,
     sync::{Arc, Mutex},
-    thread::sleep,
     time::{Duration, Instant},
 };
 
-use anyhow::Ok;
 use clap::Parser;
 use colorous::{Color, Gradient};
 use image::to_hilbert_image;
@@ -21,7 +20,7 @@ use net::{
 };
 use net::{
     packet::{IcmpEchoRequest, IcmpMessage},
-    ping::IpVer,
+    ping::{IpVer, RecvError},
 };
 use serde::{Deserialize, Serialize};
 
@@ -204,7 +203,7 @@ fn ping(args: PingArgs) -> anyhow::Result<()> {
         IpAddr::V6(_) => IpVer::V6,
     };
 
-    const TIMEOUT: Duration = Duration::from_millis(500);
+    const TIMEOUT: Duration = Duration::from_millis(1000);
 
     let pinger = Pinger::new(ver)?;
     pinger.socket.set_read_timeout(TIMEOUT.into())?;
@@ -217,7 +216,7 @@ fn ping(args: PingArgs) -> anyhow::Result<()> {
         println!(
             "{}/{} responses, {}% packet loss",
             stats.n_recv,
-            stats.n_recv,
+            stats.n_sent,
             (stats.n_sent - stats.n_recv) * 100 / stats.n_sent
         );
         println!(
@@ -241,8 +240,11 @@ fn ping(args: PingArgs) -> anyhow::Result<()> {
 
     let ident = 0x11u16;
 
+    let mut starts: Vec<Instant> = Vec::new();
+
     for i in 0..n {
-        let before = Instant::now();
+        let begin = Instant::now();
+        starts.push(begin);
         pinger.send_packet(
             &IcmpEchoRequest {
                 ident,
@@ -253,39 +255,62 @@ fn ping(args: PingArgs) -> anyhow::Result<()> {
         )?;
         stats_m.lock().unwrap().n_sent += 1;
 
-        let resp = pinger.recv()?;
-        let after = Instant::now();
-        let roundtrip = after - before;
+        let deadline = begin + TIMEOUT;
 
-        let mut stats = stats_m.lock().unwrap();
-
-        stats.n_recv += 1;
-        stats.times.push(roundtrip);
-
-        match resp.msg {
-            IcmpMessage::EchoReply(pk) => {
-                println!(
-                    "{} -> Echo Reply ident={} seq={} time={:.2} ms",
-                    resp.addr,
-                    pk.ident,
-                    pk.seq,
-                    roundtrip.as_secs_f32() * 1000.
-                );
+        while Instant::now() < deadline {
+            let timeout = deadline.checked_duration_since(Instant::now());
+            if timeout.is_none() {
+                break;
             }
-            _ => {
-                let response = Response {
-                    ip: resp.addr,
-                    roundtrip,
-                    response_type: resp.msg.clone().into(),
-                };
-                println!("err: {}", response)
-            }
-        };
+            pinger.socket.set_read_timeout(timeout)?;
+            let resp = match pinger.recv() {
+                Ok(v) => v,
+                Err(e) => {
+                    match e {
+                        RecvError::Io(e) => {
+                            if !matches!(
+                                e.kind(),
+                                ErrorKind::WouldBlock
+                                    | ErrorKind::TimedOut
+                                    | ErrorKind::Interrupted
+                            ) {
+                                println!("error: {}", e)
+                            }
+                        }
+                        RecvError::Decode(decode) => println!("error: {}", decode),
+                    };
+                    continue;
+                }
+            };
 
-        if i + 1 < n {
-            if let Some(d) = TIMEOUT.checked_sub(roundtrip) {
-                sleep(d);
-            }
+            match resp.msg {
+                IcmpMessage::EchoReply(pk) => {
+                    let after = Instant::now();
+                    let roundtrip = after - starts[pk.seq as usize];
+
+                    {
+                        let mut stats = stats_m.lock().unwrap();
+
+                        stats.n_recv += 1;
+                        stats.times.push(roundtrip);
+                    }
+                    println!(
+                        "{} -> Echo Reply ident={} seq={} time={:.2} ms",
+                        resp.addr,
+                        pk.ident,
+                        pk.seq,
+                        roundtrip.as_secs_f32() * 1000.
+                    );
+                }
+                _ => {
+                    let response = Response {
+                        ip: resp.addr,
+                        roundtrip: Duration::ZERO,
+                        response_type: resp.msg.clone().into(),
+                    };
+                    println!("err: {}", response)
+                }
+            };
         }
     }
     printout_stats(args.ip, &stats_m.lock().unwrap());
