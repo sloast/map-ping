@@ -1,6 +1,7 @@
 use std::{
     io::{self, Write},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    ops::Rem,
     sync::{Arc, Mutex},
     thread::{self, sleep},
     time::{Duration, Instant},
@@ -63,7 +64,10 @@ impl PingAggregator {
     pub fn enumerate_addresses(&self, prefix_bits: u32) -> io::Result<ResponseVec> {
         self.d.requests.clear();
 
-        let suffix_bits = 32 - prefix_bits;
+        let suffix_bits = match self.ip_ver {
+            IpVer::V4 => 32,
+            IpVer::V6 => 128,
+        } - prefix_bits;
 
         let listening = Arc::new(Mutex::new(true));
         let listening_ = listening.clone();
@@ -93,11 +97,11 @@ impl PingAggregator {
                 let c = i * PROGRESS_BAR_LEN / n;
                 let time = Instant::now() - start;
                 print!(
-                    "  {} [{}:{}:{:.2}] {}{} {}%     \r",
+                    "  {} [{:02}:{:02}:{:05.2}] {}{} {}%     \r",
                     spinner.next().unwrap(),
                     time.as_secs() / 3600,
-                    time.as_secs() / 60,
-                    time.as_secs_f32(),
+                    (time.as_secs() / 60) % 60,
+                    time.as_secs_f32().rem(60.),
                     "\u{2588}".repeat(c as usize),
                     " ".repeat((PROGRESS_BAR_LEN - c) as usize),
                     i * 100 / n
@@ -111,7 +115,8 @@ impl PingAggregator {
                 .into(),
                 IpVer::V6 => Ipv6Addr::from_bits((i as u128) << suffix_bits).into(),
             };
-            self.ping(addr)?;
+            self.ping(addr)
+                .unwrap_or_else(|e| eprintln!("Error sending ping: {}", e));
             sleep(Duration::from_millis(5));
         }
 

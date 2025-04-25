@@ -1,5 +1,6 @@
 use std::{fmt, net::IpAddr, time::Duration};
 
+use bincode::{Decode, Encode};
 use packet::IcmpMessage;
 use serde::{Deserialize, Serialize};
 
@@ -7,14 +8,14 @@ pub mod gen;
 pub mod packet;
 pub mod ping;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode)]
 pub struct Response {
     pub ip: IpAddr,
     pub roundtrip: Duration,
     pub response_type: ResponseType,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode)]
 pub enum ResponseType {
     EchoReply,
     DestinationUnreachable(u8),

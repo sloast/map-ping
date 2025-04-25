@@ -11,11 +11,12 @@ use crate::net::packet::{IcmpV4, IcmpV6};
 use super::packet::{
     Datagram, DatagramDecodeError, IcmpEchoRequest, IcmpMessage, RecvPacket, SendPacket,
 };
+use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, Socket, Type};
 use thiserror::Error;
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Encode, Decode)]
 pub enum IpVer {
     V4,
     V6,

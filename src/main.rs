@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::{
-    fs,
+    fs::{self, File, OpenOptions},
     io::ErrorKind,
     net::IpAddr,
     process,
@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use bincode::{Decode, Encode};
 use clap::Parser;
 use colorous::{Color, Gradient};
 use image::to_hilbert_image;
@@ -60,7 +61,7 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Encode, Decode)]
 struct AggregatedData {
     ip_version: IpVer,
     n_bits: u32,
@@ -78,16 +79,32 @@ struct GenArgs {
 }
 
 fn gen(args: GenArgs) -> anyhow::Result<()> {
-    let agg = PingAggregator::new_v4()?;
+    let ip_ver = match args.v6 {
+        false => IpVer::V4,
+        true => IpVer::V6,
+    };
+    let agg = PingAggregator::new(ip_ver)?;
     let responses = agg.enumerate_addresses(args.bits)?;
 
     let data = AggregatedData {
-        ip_version: IpVer::V4,
+        ip_version: ip_ver,
         n_bits: args.bits,
         responses,
     };
 
-    fs::write(args.output, serde_json::to_string(&data)?)?;
+    if args.output.ends_with(".json") {
+        fs::write(args.output, serde_json::to_string(&data)?)?;
+    } else {
+        bincode::encode_into_std_write(
+            &data,
+            &mut OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(args.output)?,
+            bincode::config::standard(),
+        )?;
+    }
 
     Ok(())
 }
@@ -111,7 +128,11 @@ struct MapArgs {
 }
 
 fn map(args: MapArgs) -> anyhow::Result<()> {
-    let data: AggregatedData = serde_json::from_slice(&fs::read(args.input)?)?;
+    let data: AggregatedData = if args.input.ends_with(".json") {
+        serde_json::from_slice(&fs::read(args.input)?)?
+    } else {
+        bincode::decode_from_std_read(&mut File::open(args.input)?, bincode::config::standard())?
+    };
 
     // let responses: Vec<_> = (0..2u32.pow(N_BITS)).map(Some).collect();
 
