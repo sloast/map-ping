@@ -10,7 +10,10 @@ use std::{
 use dashmap::DashMap;
 use fxhash::FxBuildHasher;
 
-use crate::net::packet::IcmpDecodeError;
+use crate::{
+    net::{packet::IcmpDecodeError, ResponseType},
+    AggregatedData,
+};
 
 use super::{
     packet::{DatagramDecodeError, IcmpMessage},
@@ -97,7 +100,7 @@ impl PingAggregator {
                 let c = i * PROGRESS_BAR_LEN / n;
                 let time = Instant::now() - start;
                 print!(
-                    "  {} [{:02}:{:02}:{:05.2}] {}{} {}%     \r",
+                    "  {} [{:02}:{:02}:{:05.2}] {}{} {}%   \r",
                     spinner.next().unwrap(),
                     time.as_secs() / 3600,
                     (time.as_secs() / 60) % 60,
@@ -120,10 +123,33 @@ impl PingAggregator {
             sleep(Duration::from_millis(5));
         }
 
-        sleep(Duration::from_secs(10));
+        let time = Instant::now() - start;
+        println!(
+            "  \u{2713} [{:02}:{:02}:{:05.2}] {} {}%   ",
+            time.as_secs() / 3600,
+            (time.as_secs() / 60) % 60,
+            time.as_secs_f32().rem(60.),
+            "\u{2588}".repeat(PROGRESS_BAR_LEN as usize),
+            100
+        );
+        println!("Waiting for responses...");
+
+        sleep(Duration::from_secs(1));
         *listening.lock().unwrap() = false;
 
-        Ok(handle.join().expect("Error from helper thread"))
+        let result = handle.join().expect("Error from helper thread");
+        println!(
+            "Done! {} / {} responses",
+            result
+                .iter()
+                .filter(|or| match or {
+                    Some(r) => matches!(r.response_type, ResponseType::EchoReply),
+                    None => false,
+                })
+                .count(),
+            result.len()
+        );
+        Ok(result)
     }
 
     #[inline]
@@ -131,12 +157,19 @@ impl PingAggregator {
         let resp = match d.pinger.recv() {
             Ok(v) => v,
             Err(e) => {
-                if !matches!(
-                    e,
-                    RecvError::Decode(DatagramDecodeError::Icmp(IcmpDecodeError::Ignored(_)))
-                ) {
-                    eprintln!("{}", e);
+                match e {
+                    RecvError::Decode(DatagramDecodeError::Icmp(IcmpDecodeError::Ignored(_))) => {
+                        return
+                    }
+                    RecvError::Io(ref ioerr) => {
+                        if matches!(ioerr.kind(), io::ErrorKind::WouldBlock) {
+                            return;
+                        }
+                    }
+                    _ => (),
                 }
+                eprintln!("{}", e);
+
                 return;
             }
         };
@@ -163,5 +196,108 @@ impl PingAggregator {
             roundtrip: dur,
             response_type: resp.msg.into(),
         });
+    }
+
+    pub fn enumerate_addresses_fix_missing(
+        &self,
+        data: &AggregatedData,
+    ) -> io::Result<ResponseVec> {
+        self.d.requests.clear();
+
+        let prefix_bits = data.n_bits;
+        let suffix_bits = match self.ip_ver {
+            IpVer::V4 => 32,
+            IpVer::V6 => 128,
+        } - prefix_bits;
+
+        let listening = Arc::new(Mutex::new(true));
+        let listening_ = listening.clone();
+
+        let shared_d = self.d;
+        let handle = thread::spawn(move || {
+            let size = 2usize.pow(prefix_bits);
+            let mut map = Vec::new();
+            map.reserve_exact(size);
+            map.resize(size, None);
+            while *listening_.lock().unwrap() {
+                Self::listen_for_reply(shared_d, suffix_bits, &mut map);
+            }
+            map
+        });
+
+        const PROGRESS_BAR_LEN: u64 = 32;
+        let n = 2u64.pow(prefix_bits);
+
+        let mut spinner = "\u{2807}\u{280B}\u{2819}\u{2838}\u{2834}\u{2826}"
+            .chars()
+            .cycle();
+        let start = Instant::now();
+
+        for (i, addr) in data
+            .responses
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| match r {
+                Some(inner) => {
+                    if matches!(
+                        inner.response_type,
+                        ResponseType::DestinationUnreachable(13)
+                    ) {
+                        Some((i, inner.ip))
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            })
+        {
+            if i % 20 == 0 {
+                let c = i * (PROGRESS_BAR_LEN / n) as usize;
+                let time = Instant::now() - start;
+                print!(
+                    "  {} [{:02}:{:02}:{:05.2}] {}{} {}%   \r",
+                    spinner.next().unwrap(),
+                    time.as_secs() / 3600,
+                    (time.as_secs() / 60) % 60,
+                    time.as_secs_f32().rem(60.),
+                    "\u{2588}".repeat(c),
+                    " ".repeat(PROGRESS_BAR_LEN as usize - c),
+                    i as u64 * 100 / n
+                );
+                io::stdout().flush()?;
+            }
+            self.ping(addr)
+                .unwrap_or_else(|e| eprintln!("Error sending ping: {}", e));
+            sleep(Duration::from_millis(5));
+        }
+
+        let time = Instant::now() - start;
+        println!(
+            "  \u{2713} [{:02}:{:02}:{:05.2}] {} {}%   ",
+            time.as_secs() / 3600,
+            (time.as_secs() / 60) % 60,
+            time.as_secs_f32().rem(60.),
+            "\u{2588}".repeat(PROGRESS_BAR_LEN as usize),
+            100
+        );
+        println!("Waiting for responses...");
+
+        sleep(Duration::from_secs(1));
+        *listening.lock().unwrap() = false;
+
+        let result = handle.join().expect("Error from helper thread");
+
+        println!(
+            "Done! {} / {} responses",
+            result
+                .iter()
+                .filter(|or| match or {
+                    Some(r) => matches!(r.response_type, ResponseType::EchoReply),
+                    None => false,
+                })
+                .count(),
+            result.len()
+        );
+        Ok(result)
     }
 }

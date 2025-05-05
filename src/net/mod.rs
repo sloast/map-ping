@@ -20,6 +20,7 @@ pub enum ResponseType {
     EchoReply,
     DestinationUnreachable(u8),
     TimeExceeded(u8),
+    ReservedIp,
 }
 
 impl fmt::Display for Response {
@@ -62,6 +63,7 @@ impl fmt::Display for Response {
                     _ => "Time Exceeded (unknown code)",
                 }
             ),
+            ResponseType::ReservedIp => todo!(),
         }?;
 
         write!(f, " time={:.2} ms", self.roundtrip.as_secs_f32() * 1000.)

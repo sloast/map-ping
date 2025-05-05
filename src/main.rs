@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::ErrorKind,
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr},
     process,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -49,6 +49,10 @@ enum Commands {
     Map(MapArgs),
     /// Ping a host
     Ping(PingArgs),
+    /// Count response rate
+    Count { input: String },
+    /// Retry errors
+    Fix(FixArgs),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -58,6 +62,8 @@ fn main() -> anyhow::Result<()> {
         Commands::Ping(a) => ping(a),
         Commands::Gen(a) => gen(a),
         Commands::Map(a) => map(a),
+        Commands::Fix(a) => fix(a),
+        Commands::Count { input } => count(input),
     }
 }
 
@@ -66,6 +72,35 @@ struct AggregatedData {
     ip_version: IpVer,
     n_bits: u32,
     responses: ResponseVec,
+}
+
+impl AggregatedData {
+    fn write(&self, filename: String) -> anyhow::Result<()> {
+        if filename.ends_with(".json") {
+            fs::write(filename, serde_json::to_string(self)?)?;
+        } else {
+            bincode::encode_into_std_write(
+                self,
+                &mut OpenOptions::new()
+                    .create(true)
+                    .truncate(true)
+                    .write(true)
+                    .open(filename)?,
+                bincode::config::standard(),
+            )?;
+        }
+
+        Ok(())
+    }
+
+    fn read(filename: String) -> anyhow::Result<Self> {
+        let data: AggregatedData = if filename.ends_with(".json") {
+            serde_json::from_slice(&fs::read(filename)?)?
+        } else {
+            bincode::decode_from_std_read(&mut File::open(filename)?, bincode::config::standard())?
+        };
+        Ok(data)
+    }
 }
 
 #[derive(clap::Args)]
@@ -92,19 +127,91 @@ fn gen(args: GenArgs) -> anyhow::Result<()> {
         responses,
     };
 
-    if args.output.ends_with(".json") {
-        fs::write(args.output, serde_json::to_string(&data)?)?;
-    } else {
-        bincode::encode_into_std_write(
-            &data,
-            &mut OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(args.output)?,
-            bincode::config::standard(),
-        )?;
+    data.write(args.output)
+}
+
+#[derive(clap::Args)]
+struct FixArgs {
+    #[arg(short, long)]
+    input: String,
+    #[arg(short, long)]
+    output: String,
+}
+
+fn fix(args: FixArgs) -> anyhow::Result<()> {
+    let mut data = AggregatedData::read(args.input)?;
+
+    let agg = PingAggregator::new(data.ip_version)?;
+    let responses = agg.enumerate_addresses_fix_missing(&data)?;
+
+    for (a, b) in data.responses.iter_mut().zip(responses) {
+        if let Some(r) = a {
+            if matches!(r.response_type, ResponseType::DestinationUnreachable(13)) {
+                *a = b
+            }
+        }
+        // match a {
+        //     None => *a = b,
+        //     Some(r) => match r.response_type {
+        //         ResponseType::DestinationUnreachable(_) | ResponseType::TimeExceeded(_) => {
+        //             if let Some(ref r2) = b {
+        //                 match r2.response_type {
+        //                     ResponseType::DestinationUnreachable(13) => (),
+        //                     _ => *a = b,
+        //                 }
+        //             }
+        //         }
+        //         _ => (),
+        //     },
+        // }
     }
+
+    data.write(args.output)
+}
+
+fn count(input: String) -> anyhow::Result<()> {
+    let data = AggregatedData::read(input)?;
+
+    let suffix_bits = match data.ip_version {
+        IpVer::V4 => 32,
+        IpVer::V6 => 128,
+    } - data.n_bits;
+
+    let mut reply = 0;
+    let mut no_reponse = 0;
+    let mut timeout = 0;
+    let mut dest_unreachable = 0;
+    let mut reserved = 0;
+
+    let mut error_counts = [0u32; 20];
+
+    let total = data.responses.len();
+
+    for (i, r) in data.responses.iter().enumerate() {
+        let addr =
+            Ipv4Addr::from_bits(((i as u32) << suffix_bits) + if data.n_bits < 32 { 1 } else { 0 });
+        if is_reserved(addr) {
+            reserved += 1
+        }
+
+        match r {
+            Some(inner) => match inner.response_type {
+                ResponseType::EchoReply => reply += 1,
+                ResponseType::DestinationUnreachable(v) => {
+                    dest_unreachable += 1;
+                    error_counts[v as usize] += 1
+                }
+                ResponseType::TimeExceeded(v) => timeout += 1,
+                ResponseType::ReservedIp => reserved += 1,
+            },
+            None => no_reponse += 1,
+        }
+    }
+
+    println!(
+        "total={}, reply={}, no response={}, timeout={}, dest unreachable={}, reserved={}, errorcounts={:?}",
+        total, reply, no_reponse, timeout, dest_unreachable, reserved, error_counts
+    );
 
     Ok(())
 }
@@ -128,11 +235,27 @@ struct MapArgs {
 }
 
 fn map(args: MapArgs) -> anyhow::Result<()> {
-    let data: AggregatedData = if args.input.ends_with(".json") {
-        serde_json::from_slice(&fs::read(args.input)?)?
-    } else {
-        bincode::decode_from_std_read(&mut File::open(args.input)?, bincode::config::standard())?
-    };
+    let mut data = AggregatedData::read(args.input)?;
+
+    if args.show_errors {
+        let suffix_bits = match data.ip_version {
+            IpVer::V4 => 32,
+            IpVer::V6 => 128,
+        } - data.n_bits;
+        for (i, r) in data.responses.iter_mut().enumerate() {
+            let addr = Ipv4Addr::from_bits(
+                ((i as u32) << suffix_bits) + if data.n_bits < 32 { 1 } else { 0 },
+            );
+
+            if is_reserved(addr) {
+                *r = Some(Response {
+                    ip: addr.into(),
+                    roundtrip: Duration::ZERO,
+                    response_type: ResponseType::ReservedIp,
+                });
+            }
+        }
+    }
 
     // let responses: Vec<_> = (0..2u32.pow(N_BITS)).map(Some).collect();
 
@@ -161,7 +284,8 @@ fn colour_errors(
 ) -> impl Fn(Response) -> Option<Color> {
     move |res| match (res.response_type, show_errors) {
         (ResponseType::EchoReply, _) => Some(f(millis!(res.roundtrip))),
-        (_, false) => None,
+
+        (_, false) | (ResponseType::DestinationUnreachable(13), _) => None,
         (ResponseType::DestinationUnreachable(c), _) => {
             Some(colorous::REDS.eval_rational(c as usize + 15, 30))
         }
@@ -169,6 +293,11 @@ fn colour_errors(
             r: 255,
             g: 150,
             b: 0,
+        }),
+        (ResponseType::ReservedIp, _) => Some(Color {
+            r: 200,
+            g: 180,
+            b: 30,
         }),
     }
 }
@@ -379,3 +508,66 @@ build_enum!(
     YELLOW_ORANGE_BROWN,
     YELLOW_ORANGE_RED
 );
+
+fn is_reserved(ip: Ipv4Addr) -> bool {
+    RESERVED_IPS.iter().any(|&(a, b)| a <= ip && ip <= b)
+}
+
+const RESERVED_IPS: [(Ipv4Addr, Ipv4Addr); 17] = [
+    (Ipv4Addr::new(0, 0, 0, 0), Ipv4Addr::new(0, 255, 255, 255)),
+    (Ipv4Addr::new(10, 0, 0, 0), Ipv4Addr::new(10, 255, 255, 255)),
+    (
+        Ipv4Addr::new(100, 64, 0, 0),
+        Ipv4Addr::new(100, 127, 255, 255),
+    ),
+    (
+        Ipv4Addr::new(127, 0, 0, 0),
+        Ipv4Addr::new(127, 255, 255, 255),
+    ),
+    (
+        Ipv4Addr::new(169, 254, 0, 0),
+        Ipv4Addr::new(169, 254, 255, 255),
+    ),
+    (
+        Ipv4Addr::new(172, 16, 0, 0),
+        Ipv4Addr::new(172, 31, 255, 255),
+    ),
+    (Ipv4Addr::new(192, 0, 0, 0), Ipv4Addr::new(192, 0, 0, 255)),
+    (Ipv4Addr::new(192, 0, 2, 0), Ipv4Addr::new(192, 0, 2, 255)),
+    (
+        Ipv4Addr::new(192, 88, 99, 0),
+        Ipv4Addr::new(192, 88, 99, 255),
+    ),
+    (
+        Ipv4Addr::new(192, 168, 0, 0),
+        Ipv4Addr::new(192, 168, 255, 255),
+    ),
+    (
+        Ipv4Addr::new(198, 18, 0, 0),
+        Ipv4Addr::new(198, 19, 255, 255),
+    ),
+    (
+        Ipv4Addr::new(198, 51, 100, 0),
+        Ipv4Addr::new(198, 51, 100, 255),
+    ),
+    (
+        Ipv4Addr::new(203, 0, 113, 0),
+        Ipv4Addr::new(203, 0, 113, 255),
+    ),
+    (
+        Ipv4Addr::new(224, 0, 0, 0),
+        Ipv4Addr::new(239, 255, 255, 255),
+    ),
+    (
+        Ipv4Addr::new(233, 252, 0, 0),
+        Ipv4Addr::new(233, 252, 0, 255),
+    ),
+    (
+        Ipv4Addr::new(240, 0, 0, 0),
+        Ipv4Addr::new(255, 255, 255, 254),
+    ),
+    (
+        Ipv4Addr::new(255, 255, 255, 255),
+        Ipv4Addr::new(255, 255, 255, 255),
+    ),
+];
