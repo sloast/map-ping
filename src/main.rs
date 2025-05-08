@@ -20,7 +20,7 @@ use net::{
     Response, ResponseType,
 };
 use net::{
-    packet::{IcmpEchoRequest, IcmpMessage},
+    packet::{DatagramDecodeError, IcmpDecodeError, IcmpEchoRequest, IcmpMessage},
     ping::{IpVer, RecvError},
 };
 use serde::{Deserialize, Serialize};
@@ -425,6 +425,9 @@ fn ping(args: PingArgs) -> anyhow::Result<()> {
                                 println!("error: {}", e)
                             }
                         }
+                        RecvError::Decode(DatagramDecodeError::Icmp(IcmpDecodeError::Ignored(
+                            (_, _),
+                        ))) => (),
                         RecvError::Decode(decode) => println!("error: {}", decode),
                     };
                     continue;
