@@ -150,20 +150,6 @@ fn fix(args: FixArgs) -> anyhow::Result<()> {
                 *a = b
             }
         }
-        // match a {
-        //     None => *a = b,
-        //     Some(r) => match r.response_type {
-        //         ResponseType::DestinationUnreachable(_) | ResponseType::TimeExceeded(_) => {
-        //             if let Some(ref r2) = b {
-        //                 match r2.response_type {
-        //                     ResponseType::DestinationUnreachable(13) => (),
-        //                     _ => *a = b,
-        //                 }
-        //             }
-        //         }
-        //         _ => (),
-        //     },
-        // }
     }
 
     data.write(args.output)
@@ -191,26 +177,31 @@ fn count(input: String) -> anyhow::Result<()> {
         let addr =
             Ipv4Addr::from_bits(((i as u32) << suffix_bits) + if data.n_bits < 32 { 1 } else { 0 });
         if is_reserved(addr) {
-            reserved += 1
-        }
-
-        match r {
-            Some(inner) => match inner.response_type {
-                ResponseType::EchoReply => reply += 1,
-                ResponseType::DestinationUnreachable(v) => {
-                    dest_unreachable += 1;
-                    error_counts[v as usize] += 1
-                }
-                ResponseType::TimeExceeded(v) => timeout += 1,
-                ResponseType::ReservedIp => reserved += 1,
-            },
-            None => no_reponse += 1,
+            reserved += 1;
+        } else {
+            match r {
+                Some(inner) => match inner.response_type {
+                    ResponseType::EchoReply => reply += 1,
+                    ResponseType::DestinationUnreachable(v) => {
+                        dest_unreachable += 1;
+                        error_counts[v as usize] += 1
+                    }
+                    ResponseType::TimeExceeded(_) => timeout += 1,
+                    ResponseType::ReservedIp => reserved += 1,
+                },
+                None => no_reponse += 1,
+            }
         }
     }
 
     println!(
         "total={}, reply={}, no response={}, timeout={}, dest unreachable={}, reserved={}, errorcounts={:?}",
         total, reply, no_reponse, timeout, dest_unreachable, reserved, error_counts
+    );
+
+    println!(
+        "total={}, reply={:.2}, no response={:.2}, timeout={:.2}, dest unreachable={:.2}, reserved={:.2}",
+        total, reply as f64/total as f64 * 100., no_reponse as f64/total as f64 * 100., timeout as f64/total as f64 * 100., dest_unreachable as f64/total as f64 * 100., reserved as f64/total as f64 * 100.
     );
 
     Ok(())
@@ -226,6 +217,8 @@ struct MapArgs {
     cmap: Option<CMaps>,
     #[arg(long, short = 'e')]
     show_errors: bool,
+    #[arg(long, short = 'r')]
+    show_reserved: bool,
     #[arg(long, short)]
     nonlinear: bool,
     #[arg(long, short)]
@@ -237,12 +230,17 @@ struct MapArgs {
 fn map(args: MapArgs) -> anyhow::Result<()> {
     let mut data = AggregatedData::read(args.input)?;
 
-    if args.show_errors {
+    if args.show_reserved {
         let suffix_bits = match data.ip_version {
             IpVer::V4 => 32,
             IpVer::V6 => 128,
         } - data.n_bits;
-        for (i, r) in data.responses.iter_mut().enumerate() {
+        for (i, r) in data
+            .responses
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, r)| r.is_none())
+        {
             let addr = Ipv4Addr::from_bits(
                 ((i as u32) << suffix_bits) + if data.n_bits < 32 { 1 } else { 0 },
             );
@@ -285,19 +283,19 @@ fn colour_errors(
     move |res| match (res.response_type, show_errors) {
         (ResponseType::EchoReply, _) => Some(f(millis!(res.roundtrip))),
 
-        (_, false) | (ResponseType::DestinationUnreachable(13), _) => None,
+        (_, false) => None,
         (ResponseType::DestinationUnreachable(c), _) => {
-            Some(colorous::REDS.eval_rational(c as usize + 15, 30))
+            Some(colorous::REDS.eval_rational(c as usize + 14, 28))
         }
         (ResponseType::TimeExceeded(_), _) => Some(Color {
-            r: 255,
-            g: 150,
-            b: 0,
+            r: 100,
+            g: 0,
+            b: 200,
         }),
         (ResponseType::ReservedIp, _) => Some(Color {
-            r: 200,
-            g: 180,
-            b: 30,
+            r: 150,
+            g: 130,
+            b: 20,
         }),
     }
 }
